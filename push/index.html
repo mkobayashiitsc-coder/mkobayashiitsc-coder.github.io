@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>通知の登録</title>
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-180.png">
+<style>
+body{font-family:sans-serif;background:#f0f2f5;margin:0;padding:16px;color:#333;line-height:1.7}
+.c{background:#fff;max-width:420px;margin:24px auto;padding:20px;border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.1)}
+h1{font-size:1.2em;margin:0 0 8px}label{display:block;font-size:.85em;color:#555;margin-top:10px}
+input{width:100%;box-sizing:border-box;font-size:16px;padding:10px;border:1px solid #bbb;border-radius:6px;font-family:monospace}
+button{width:100%;margin-top:14px;padding:14px;font-size:17px;border:0;border-radius:8px;background:#1a73e8;color:#fff}
+button:disabled{background:#999}.box{background:#f1f3f4;border-radius:8px;padding:10px 14px;margin:10px 0;font-size:.92em}
+#st{margin-top:14px;font-weight:bold}.hint{font-size:.82em;color:#666}
+</style>
+<script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+</head><body><div class="c">
+<h1>スマホの通知の登録</h1>
+<div class="hint">システムの「通知の設定」に出ている登録コードで、このスマホに通知が届くようにします。</div>
+<div id="ios" class="box" hidden><b>iPhone・iPad の方</b><br>1. Safari の共有ボタンを押す<br>2.「ホーム画面に追加」を選ぶ<br>3. ホーム画面のアイコンから開き、登録コードを入れる</div>
+<label for="code">登録コード(32文字)</label><input id="code" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="latin" maxlength="40">
+<button id="go" disabled>通知を受け取る</button>
+<div id="st">読み込み中…</div>
+<div class="hint" style="margin-top:14px">通知の配信には OneSignal を使い、この端末の通知の登録情報が保存されます。氏名などは渡しません。</div>
+</div>
+<script>
+/* スマホのプッシュ通知の登録ページ(小規模運営システム。変更記録163)。
+   組織ごとに、下の APP_ID を、その組織の OneSignal の App ID に書き換える(公開してよい値。API キーは絶対に書かない)。
+   このページは push/ フォルダに置く(Googleでログインの中継ページと同じ場所)。通知の受け取り役(Service Worker)は、このフォルダだけで動く。 */
+var APP_ID = '99d60b58-602a-4fdd-a738-5754f59d01e7';
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var q = new URLSearchParams(location.search).get('code') || '';
+  var saved = ''; try { saved = localStorage.getItem('push_code') || ''; } catch (e) { }
+  $('code').value = /^[0-9a-f]{32}$/.test(q) ? q : saved;
+  if (q) history.replaceState(null, '', location.pathname);   // アドレス欄にコードを残さない
+  var isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  if (isIOS && !standalone) { $('ios').hidden = false; $('st').textContent = '先に上の手順を行ってください。'; return; }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(APP_ID)) { $('st').textContent = 'このページの設定(App ID)がまだです。管理者に連絡してください。'; return; }
+  var dir = location.pathname.replace(/[^\/]*$/, '');   // 例: /push/ または /リポジトリ名/push/
+  window.OneSignalDeferred = window.OneSignalDeferred || [];
+  OneSignalDeferred.push(async function (OneSignal) {
+    try {
+      await OneSignal.init({ appId: APP_ID, serviceWorkerPath: dir.slice(1) + 'OneSignalSDKWorker.js', serviceWorkerParam: { scope: dir } });
+    } catch (e) { $('st').textContent = '準備に失敗しました: ' + (e && e.message || e); return; }
+    if (!OneSignal.Notifications.isPushSupported()) { $('st').textContent = 'このブラウザは通知に対応していません。Chrome(iPhone はホーム画面のアイコン)で開いてください。LINE などのアプリの中では開かないでください。'; return; }
+    var render = function () {
+      var on = OneSignal.User.PushSubscription.optedIn, mine = OneSignal.User.externalId;
+      $('go').disabled = false;
+      $('st').textContent = on && mine && mine === $('code').value.trim() ? '✅ 登録済みです。システムの「通知の設定」で「試しのプッシュを送る」を押して、届くか確かめてください。' : 'コードを確かめて、ボタンを押し、「許可」を選んでください。';
+    };
+    OneSignal.User.PushSubscription.addEventListener('change', render);
+    $('go').addEventListener('click', async function () {
+      var code = $('code').value.trim().toLowerCase();
+      if (!/^[0-9a-f]{32}$/.test(code)) { $('st').textContent = '登録コードは、32文字の英数字(0〜9 と a〜f)です。'; return; }
+      $('go').disabled = true; $('st').textContent = '登録しています…';
+      try {
+        await OneSignal.login(code);
+        await OneSignal.User.PushSubscription.optIn();
+        try { localStorage.setItem('push_code', code); } catch (e) { }
+      } catch (e) { $('st').textContent = '登録できませんでした: ' + (e && e.message || e); $('go').disabled = false; return; }
+      if (OneSignal.Notifications.permission === false) { $('st').textContent = '通知が「許可しない」になっています。ブラウザ(iPhone は設定アプリ)で、このページの通知を許可してください。'; $('go').disabled = false; return; }
+      render();
+    });
+    render();
+  });
+})();
+</script></body></html>
